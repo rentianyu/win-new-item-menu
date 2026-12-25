@@ -1,0 +1,65 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: PowerShell syntax check
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in @('build.ps1','install.ps1','uninstall.ps1','remove-paint-bmp.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $f), [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              Write-Host "SYNTAX ERROR in $f :"
+              $errors | ForEach-Object { Write-Host $_.Message }
+              $bad++
+            } else {
+              Write-Host "OK $f"
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+
+      - name: Build exe
+        shell: powershell
+        run: .\build.ps1 -OutDir dist
+
+      - name: Verify exe
+        shell: powershell
+        run: |
+          $f = Get-Item -LiteralPath 'dist\new-item-quick.exe'
+          $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+          $mz = ($bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A)
+          if ($f.Length -lt 4096 -or -not $mz) { throw "bad exe: size=$($f.Length) mz=$mz" }
+          $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+          Write-Host "size=$($f.Length) sha256=$sha"
+          "size=$($f.Length)`nsha256=$sha" | Out-File -FilePath dist\build-info.txt -Encoding ascii
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: new-item-quick
+          path: |
+            dist/new-item-quick.exe
+            dist/build-info.txt
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        run: |
+          gh release create "${{ github.ref_name }}" dist\new-item-quick.exe dist\build-info.txt --title "win-new-item-menu ${{ github.ref_name }}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
